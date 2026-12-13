@@ -1,1 +1,14 @@
 .DS_Store
+bridge/bridge_loopback/ffpga/build/
+*.vcd
+__pycache__/
+bridge/INSTRUCTION_*.md
+bridge/REPORT_*.md
+bridge/REPORT_*.log
+bridge/lib/fpga/bram_fifo.v
+bridge/lib/fpga/sync_fifo.v
+bridge/bridge_loopback/rp2040/test_loopback.py
+bridge/**/*.ffpga
+bridge/DESIGN_FLOW.md
+bridge/qiita/
+bridge/hw_test_result.txt
