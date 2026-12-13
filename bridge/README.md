@@ -25,7 +25,7 @@ RP2040 側は最初 MicroPython + 割り込み、完成後に C 版を検討す�
 - Mac に `iverilog` / `vvp`（/opt/homebrew/bin）と `claude` がある。
   `mpremote` と `gtkwave` は PATH に無い（転送は当面 Thonny、波形は Surfer 等）。
 - Muse 側の VM にも Icarus Verilog 12.0 がある（2026-12-12）。
-  シミュレーションは Muse 側でも回してよい（たつろー承認済み）。
+  シミュレーションは Muse 側でも回してよい（ユーザー承認済み）。
   ただしトークン節約のため、自己チェック TB の数行出力だけを読み、
   VCD は既定で出さない。波形が要るときは信号と区間を絞って
   タイミング図の画像で渡す。フル VCD の受け渡しはしない。
@@ -86,12 +86,12 @@ RP2040 側は最初 MicroPython + 割り込み、完成後に C 版を検討す�
 
 | 担当 | やること |
 |---|---|
-| たつろー | 仕様の決定、Go Configure GUI 操作（開く・合成・IO確認・生成）、実機転送と観測 |
+| ユーザー | 仕様の決定、Go Configure GUI 操作（開く・合成・IO確認・生成）、実機転送と観測 |
 | Muse | 仕様書、RTL/TB/MicroPython のドラフト、`.ffpga` 生成スクリプト、レポートレビュー、次の指示書 |
 | Claude Code（Mac） | iverilog 実行と修正、Python 構文確認、git 状態確認、結果をレポートファイルに書く |
 
 受け渡しはファイルで行う。Muse が指示書（`INSTRUCTION_*.md`）を置く →
-たつろーが Mac で Claude Code に読ませる → Claude Code が
+ユーザーが Mac で Claude Code に読ませる → Claude Code が
 `REPORT_*.md` を書く → Muse が読んで次を出す。
 
 ## プロジェクト構成（新規プロジェクト共通）
@@ -122,11 +122,11 @@ RP2040 側は最初 MicroPython + 割り込み、完成後に C 版を検討す�
 
 ## 開発ループ
 
-1. `spec/SPEC.md` に仕様と受け入れ条件を書く（Muse ドラフト → たつろー確認）
+1. `spec/SPEC.md` に仕様と受け入れ条件を書く（Muse ドラフト → ユーザー確認）
 2. RTL + TB を書く。TB は自己チェックで PASS/FAIL とエラー数を出す。
    VCD は必要なときだけ（巨大になるため既定オフ、コミットしない）
 3. Claude Code が Mac で iverilog + vvp を実行し、結果を報告する
-4. `.ffpga` を用意し、たつろーが Go Configure で合成 → IO Planner 確認 →
+4. `.ffpga` を用意し、ユーザーが Go Configure で合成 → IO Planner 確認 →
    ビットストリーム生成。Utilization とタイミング結果を README に記録する
 5. `FPGA_bitstream_MCU.bin` と MicroPython をボードへ転送して実機確認。
    スループット・エラー数を数値で記録する
