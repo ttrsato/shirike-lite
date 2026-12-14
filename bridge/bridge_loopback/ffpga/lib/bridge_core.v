@@ -6,7 +6,7 @@
 // its commands are ignored and its outputs are tied inactive.
 // STATUS stays available in every configuration.
 //
-// FIFO-less minimal core (user decision 2026-12-12: providing FIFOs
+// FIFO-less minimal core (providing FIFOs
 // does not suit the SLG47910V -- even depth-8 FIFOs took CLB 110/140,
 // leaving no room for the application circuit).
 //

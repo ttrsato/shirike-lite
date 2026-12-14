@@ -24,8 +24,7 @@
 
 ## Protocol v2 / library 0.2.0 (2026-12-12)
 
-- FIFO-less minimal core (user decision: providing FIFOs does not
-  suit this FPGA -- depth-8 FIFOs already took CLB 110/140, leaving
+- FIFO-less minimal core (providing FIFOs does not suit this FPGA -- depth-8 FIFOs already took CLB 110/140, leaving
   no room for the application circuit). Stream channel is now a
   direct byte handshake with 1-byte holding registers; buffering is
   the application's responsibility. Burst frames retained.
@@ -36,7 +35,7 @@
   MISO just after the previous byte completes, freeing the holding
   register for refill during clock-out. Echo loopback has 2-byte
   response delay.
-- `sync_fifo.v` / `bram_fifo.v` (not tracked in this repository) are no
+- `sync_fifo.v` / `bram_fifo.v` are no
   longer used by the core. Deleted the BRAM testbench and BRAM
   simulation model (BRAM FIFO variant superseded).
 - TB rewritten for the new semantics (overflow on stall, refill
@@ -51,7 +50,7 @@
 
 ## Unreleased (2026-12-12, superseded by v2 above)
 
-- BRAM FIFO option: `fpga/bram_fifo.v` (not tracked in this repository; same FWFT interface as
+- BRAM FIFO option: `fpga/bram_fifo.v` (same FWFT interface as
   `sync_fifo`, storage in external BRAM hard macro, 3-entry skid +
   prefetch hides synchronous read latency) and
   `bridge_core` parameter `USE_BRAM_FIFO` (default 0; 1 exposes
@@ -66,11 +65,11 @@
 
 ## Protocol v1 / library 0.1.0 (2026-12-12)
 
-- Initial skeleton per SPEC v0.2 (user-approved direction).
+- Initial skeleton per SPEC v0.2.
 - Two logical channels over one SPI link: stream (RX/TX FIFOs,
   burst frames up to 255 bytes) and mailbox (fixed 4-byte register
   window, 1-frame round trip).
-- FPGA: `bridge_core.v`, `sync_fifo.v` (FWFT; not tracked in this repository), `spi_target.v`
+- FPGA: `bridge_core.v`, `sync_fifo.v` (FWFT), `spi_target.v`
   (own implementation; Renesas Module Library copy was unavailable,
   interface kept small for swapping), self-checking TB
   (`fpga/sim/tb_bridge_core.v`, no VCD by default).

@@ -12,3 +12,7 @@ bridge/**/*.ffpga
 bridge/DESIGN_FLOW.md
 bridge/qiita/
 bridge/hw_test_result.txt
+bridge/CLAUDE.md
+*.ffpga
+7_seg_disp_drv/ffpga/build/
+bridge/bridge_loopback/export/

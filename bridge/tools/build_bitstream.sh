@@ -12,7 +12,7 @@
 # - puts は使えない (stdout チャネルなし)。成否は終了コードで見る。
 set -eu
 
-GP6="/Applications/Go Configure Software Hub.app/Contents/MacOS/GP6"
+GP6="${GP6:-/Applications/Go Configure Software Hub.app/Contents/MacOS/GP6}"
 TIMEOUT="${BUILD_TIMEOUT:-300}"
 
 if [ $# -ne 2 ]; then
@@ -22,6 +22,10 @@ fi
 PROJECT="$1"
 EXPORT_DIR="$2"
 mkdir -p "$EXPORT_DIR"
+# GP6 は相対パスをプロジェクトの build/ 基準で解決するので、絶対パスにする。
+# （相対パスのままだと export 先がずれ、OTP / FLASH_MEM 用の削除も届かない）
+PROJECT="$(cd "$(dirname "$PROJECT")" && pwd)/$(basename "$PROJECT")"
+EXPORT_DIR="$(cd "$EXPORT_DIR" && pwd)"
 
 TCL_FILE="$(mktemp /tmp/build_bitstream.XXXXXX.tcl)"
 trap 'rm -f "$TCL_FILE"' EXIT
