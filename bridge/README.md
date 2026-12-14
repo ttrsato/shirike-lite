@@ -45,6 +45,48 @@ RP2040 と FPGA の接続は SPI 4本 + GPIO 2本だけです。
   （大半は MicroPython の呼び出しオーバーヘッド）
 - ループバック回路の使用量: CLB 75/140
 
+## C ライブラリ（Pico SDK）
+
+`lib/c/` は、MicroPython 版 `lib/rp2040/bridge.py` と対になる API を持つ
+RP2040 向け C ライブラリです。FPGA の読み込みも C から行えます。
+API は [`lib/c/SPEC_C.md`](lib/c/SPEC_C.md) を参照してください。
+
+```cmake
+add_subdirectory(<path>/bridge/lib/c bridge)
+target_link_libraries(<app> bridge)
+pico_enable_stdio_uart(<app> 0)   # 必須
+pico_enable_stdio_usb(<app> 1)
+```
+
+**UART stdio は必ず無効にしてください。** Pico SDK の既定の UART0 は
+GP0 / GP1 を使い、bridge の MISO / CS と重なって信号が衝突しえます。
+
+実測（2026-12-15、実機ループバック、errors=0、ストリームは
+255バイト×400フレーム）:
+
+| 項目 | C 版 | MicroPython 版 |
+|---|---|---|
+| ストリーム 6MHz指定（実5.68MHz） | 528.6 kB/s | 約214〜219 kB/s |
+| ストリーム 8MHz指定（実7.81MHz） | 698.1 kB/s | 約227〜244 kB/s |
+| メールボックス往復（実5.68MHz） | 13.1 µs | 約265 µs |
+| レジスタ往復（実5.68MHz） | 5.8 µs | 未測定 |
+
+ストリームは線路上限の 7 割強です。DMA の有無で速度が変わらないため、
+RP2040 の SPI ペリフェラルがバイト間に入れる隙間が原因と考えられます。
+
+実機テストプログラムは `bridge_loopback/c/` にあります。下の手順で
+生成した `export/FPGA_bitstream_MCU.bin` を、ビルド時に UF2 へ
+埋め込みます（`PICO_SDK_PATH` が必要）。
+
+```sh
+cmake -S bridge/bridge_loopback/c -B bridge/bridge_loopback/c/build -G Ninja
+cmake --build bridge/bridge_loopback/c/build
+```
+
+`build/bridge_hwtest.uf2` を BOOTSEL で書き込み、USB シリアルを開くと
+測定が始まります。書き込むと MicroPython は置き換わるので、戻すには
+公式リリースの `shrike-lite-micropython.uf2` を書き戻してください。
+
 ## 構成
 
 ```
@@ -54,9 +96,11 @@ bridge/
     fpga/spi_target.v     # SPI target（自作）
     fpga/sim/             # 自己チェック式テストベンチ
     rp2040/bridge.py      # RP2040 側 MicroPython ライブラリ
+    c/                    # RP2040 側 C ライブラリ（Pico SDK）
     PROTOCOL.md           # プロトコル仕様
     CHANGELOG.md
   bridge_loopback/        # 実機ループバック確認用の回路とテスト
+    c/                    # C ライブラリの実機テストプログラム
   spec/SPEC.md            # 設計仕様と実測結果
   tools/
     gen_ffpga.py          # Go Configure プロジェクト (.ffpga) を生成

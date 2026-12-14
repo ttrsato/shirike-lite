@@ -16,3 +16,6 @@ bridge/CLAUDE.md
 *.ffpga
 7_seg_disp_drv/ffpga/build/
 bridge/bridge_loopback/export/
+bridge/device_backup_*/
+bridge/tools/firmware/
+bridge/bridge_loopback/c/build/
