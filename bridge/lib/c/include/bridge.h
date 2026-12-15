@@ -23,6 +23,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hardware/pio.h"
 #include "hardware/spi.h"
 #include "pico/types.h"
 
@@ -39,12 +40,17 @@ enum {
     BRIDGE_ERR_NO_DMA = -2,          // two DMA channels were not available
     BRIDGE_ERR_NOT_INIT = -3,        // bridge_init() has not succeeded
     BRIDGE_ERR_BUSY = -4,            // an instance is already initialized
+    BRIDGE_ERR_NO_PIO = -5,          // no free PIO state machine / space
 };
 
 // -- constants -------------------------------------------------------
 #define BRIDGE_MAX_PAYLOAD 255
 #define BRIDGE_FRAME_SIZE (BRIDGE_MAX_PAYLOAD + 2)
 #define BRIDGE_MAX_BAUDRATE 8000000u
+// Maximum baudrate with use_pio, below BRIDGE_MAX_BAUDRATE: on hardware an
+// exact 8 MHz from the PIO gave data errors (cause not isolated), while
+// 7.8125 MHz was error free.
+#define BRIDGE_PIO_MAX_BAUDRATE 7812500u
 #define BRIDGE_REG_COUNT 32
 
 // Stream frames of at least this many bytes (header included) use DMA.
@@ -61,8 +67,9 @@ enum {
 
 // -- configuration ---------------------------------------------------
 typedef struct {
-    spi_inst_t *spi;     // SPI instance matching the pins below
-    uint baudrate;       // Hz, at most BRIDGE_MAX_BAUDRATE (6 MHz advised)
+    spi_inst_t *spi;     // SPI instance matching the pins below (not use_pio)
+    uint baudrate;       // Hz, at most BRIDGE_MAX_BAUDRATE, with use_pio
+                         // BRIDGE_PIO_MAX_BAUDRATE (6 MHz advised)
     uint pin_miso;
     uint pin_cs;         // driven as a plain GPIO
     uint pin_sck;
@@ -71,6 +78,8 @@ typedef struct {
     uint pin_irq_fast;   // irq_fast_n: mailbox event (active low)
     bool use_dma;        // use DMA for long stream frames
     uint32_t cs_hold_us; // extra time CS stays high after every frame
+    bool use_pio;        // drive SPI from a PIO state machine: no gap
+                         // between bytes, so streams are faster
 } bridge_config_t;
 
 // GP12 (PWR) and GP13 (EN) belong to the FPGA loader and are rejected.
@@ -85,6 +94,7 @@ typedef struct {
     .pin_irq_fast = 14,         \
     .use_dma = true,            \
     .cs_hold_us = 0,            \
+    .use_pio = false,           \
 }
 
 // -- instance --------------------------------------------------------
@@ -106,6 +116,14 @@ struct bridge {
     int dma_tx;
     int dma_rx;
     uint baudrate; // actual SCK frequency in Hz
+    // where the transfer backend takes and returns bytes
+    volatile void *tx_reg;
+    const volatile void *rx_reg;
+    uint dreq_tx;
+    uint dreq_rx;
+    PIO pio; // use_pio only
+    uint pio_sm;
+    uint pio_offset;
     uint8_t tx[BRIDGE_FRAME_SIZE];
     uint8_t rx[BRIDGE_FRAME_SIZE];
     uint8_t last_status;
@@ -114,11 +132,11 @@ struct bridge {
     bridge_irq_line_t irq_event;
 };
 
-// Set up SPI, GPIO, the interrupt handler and, if cfg->use_dma, two DMA
-// channels. Call once, or again after bridge_deinit().
+// Set up SPI (or a PIO state machine), GPIO, the interrupt handler and, if
+// cfg->use_dma, two DMA channels. Call once, or again after bridge_deinit().
 int bridge_init(bridge_t *b, const bridge_config_t *cfg);
 
-// Release SPI, the DMA channels and the interrupt handler, so bridge_init()
+// Release SPI or the PIO, the DMA channels and the interrupt handler, so bridge_init()
 // can be called again (also with other settings). Callbacks are dropped. CS
 // stays driven high and PWR/EN are not touched: the FPGA keeps running.
 int bridge_deinit(bridge_t *b);

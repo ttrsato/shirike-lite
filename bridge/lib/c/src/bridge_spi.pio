@@ -1,0 +1,27 @@
+; bridge_spi.pio -- SPI mode 0 master for the bridge, MSB first.
+;
+; One bit takes 4 state machine cycles with no pause between bytes:
+;
+;   out  MOSI changes, SCK low        1 cycle
+;   nop  SCK high                     2 cycles
+;   in   SCK falls, MISO is taken     1 cycle
+;
+; SCK is low for the "in" and "out" cycles and high for the two "nop"
+; cycles. MISO is deliberately taken at the end of the high phase, not at
+; the rising edge: "in" reads the pin through the 2-flop input synchronizer,
+; so it gets the level from about 16 ns (at 125 MHz) before the SCK fall.
+; The FPGA changes MISO only 20-60 ns after a fall, so this gives nearly a
+; whole bit time of setup.
+;
+; Stalls: "out" waiting for data holds SCK low, which is harmless. "in" must
+; never wait for room in the RX FIFO, because SCK is already low then and
+; MISO moves on; the caller limits the bytes in flight accordingly.
+
+.program bridge_spi
+.side_set 1
+
+.wrap_target
+    out pins, 1     side 0
+    nop             side 1 [1]
+    in  pins, 1     side 0
+.wrap

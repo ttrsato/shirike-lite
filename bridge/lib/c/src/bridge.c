@@ -29,8 +29,11 @@ static bool pin_usable(uint pin) {
 }
 
 static bool config_valid(const bridge_config_t *c) {
-    return c->spi != NULL &&
-           c->baudrate > 0 && c->baudrate <= BRIDGE_MAX_BAUDRATE &&
+    uint max_baudrate =
+        c->use_pio ? BRIDGE_PIO_MAX_BAUDRATE : BRIDGE_MAX_BAUDRATE;
+
+    return (c->use_pio || c->spi != NULL) &&
+           c->baudrate > 0 && c->baudrate <= max_baudrate &&
            pin_usable(c->pin_miso) && pin_usable(c->pin_cs) &&
            pin_usable(c->pin_sck) && pin_usable(c->pin_mosi) &&
            pin_usable(c->pin_irq) && pin_usable(c->pin_irq_fast) &&
@@ -56,19 +59,33 @@ static void init_irq_pin(uint pin) {
     gpio_pull_up(pin);
 }
 
-static void init_spi_pins(bridge_t *b) {
-    const bridge_config_t *c = &b->cfg;
-
+static void init_cs_pin(uint pin) {
     // CS high before it becomes an output, so no frame starts by accident.
-    gpio_init(c->pin_cs);
-    gpio_put(c->pin_cs, 1);
-    gpio_set_dir(c->pin_cs, GPIO_OUT);
+    gpio_init(pin);
+    gpio_put(pin, 1);
+    gpio_set_dir(pin, GPIO_OUT);
+}
+
+static void init_spi(bridge_t *b) {
+    const bridge_config_t *c = &b->cfg;
 
     b->baudrate = spi_init(c->spi, c->baudrate);
     spi_set_format(c->spi, 8, SPI_CPOL_0, SPI_CPHA_0, SPI_MSB_FIRST);
     gpio_set_function(c->pin_miso, GPIO_FUNC_SPI);
     gpio_set_function(c->pin_sck, GPIO_FUNC_SPI);
     gpio_set_function(c->pin_mosi, GPIO_FUNC_SPI);
+
+    b->tx_reg = &spi_get_hw(c->spi)->dr;
+    b->rx_reg = &spi_get_hw(c->spi)->dr;
+    b->dreq_tx = spi_get_dreq(c->spi, true);
+    b->dreq_rx = spi_get_dreq(c->spi, false);
+}
+
+static void release_dma(bridge_t *b) {
+    if (b->dma_tx >= 0) {
+        dma_channel_unclaim((uint)b->dma_tx);
+        dma_channel_unclaim((uint)b->dma_rx);
+    }
 }
 
 int bridge_init(bridge_t *b, const bridge_config_t *cfg) {
@@ -90,7 +107,16 @@ int bridge_init(bridge_t *b, const bridge_config_t *cfg) {
         }
     }
 
-    init_spi_pins(b);
+    init_cs_pin(b->cfg.pin_cs);
+    if (b->cfg.use_pio) {
+        int err = bridge_pio_init(b);
+        if (err != BRIDGE_OK) {
+            release_dma(b);
+            return err;
+        }
+    } else {
+        init_spi(b);
+    }
     init_irq_pin(b->cfg.pin_irq);
     init_irq_pin(b->cfg.pin_irq_fast);
     b->irq_rx.pin = b->cfg.pin_irq;
@@ -107,11 +133,12 @@ int bridge_deinit(bridge_t *b) {
         return BRIDGE_ERR_NOT_INIT;
     }
     bridge_irq_deinit(b);
-    if (b->dma_tx >= 0) {
-        dma_channel_unclaim((uint)b->dma_tx);
-        dma_channel_unclaim((uint)b->dma_rx);
+    release_dma(b);
+    if (b->cfg.use_pio) {
+        bridge_pio_deinit(b);
+    } else {
+        spi_deinit(b->cfg.spi);
     }
-    spi_deinit(b->cfg.spi);
     gpio_deinit(b->cfg.pin_miso);
     gpio_deinit(b->cfg.pin_sck);
     gpio_deinit(b->cfg.pin_mosi);

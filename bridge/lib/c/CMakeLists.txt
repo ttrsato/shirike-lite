@@ -10,6 +10,7 @@ target_sources(bridge INTERFACE
     ${CMAKE_CURRENT_LIST_DIR}/src/bridge_frame.c
     ${CMAKE_CURRENT_LIST_DIR}/src/bridge_irq.c
     ${CMAKE_CURRENT_LIST_DIR}/src/bridge_load.c
+    ${CMAKE_CURRENT_LIST_DIR}/src/bridge_pio.c
 )
 
 target_include_directories(bridge INTERFACE
@@ -22,4 +23,9 @@ target_link_libraries(bridge INTERFACE
     hardware_dma
     hardware_gpio
     hardware_irq
+    hardware_pio
+    hardware_clocks
 )
+
+# Assembled at build time into the build directory.
+pico_generate_pio_header(bridge ${CMAKE_CURRENT_LIST_DIR}/src/bridge_spi.pio)

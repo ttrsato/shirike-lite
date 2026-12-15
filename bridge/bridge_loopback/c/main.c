@@ -24,6 +24,11 @@
 static bridge_t bridge;
 static int failures;
 
+// Backend used by setup(), and the suffix that marks the lines of the PIO
+// block (empty for the original SPI items, so their lines do not change).
+static bool use_pio;
+static const char *tag = "";
+
 static const char *ok(bool pass) {
     if (!pass) {
         failures++;
@@ -36,10 +41,11 @@ static bool setup(uint baudrate, bool use_dma) {
     bridge_config_t cfg = BRIDGE_CONFIG_DEFAULT;
     cfg.baudrate = baudrate;
     cfg.use_dma = use_dma;
+    cfg.use_pio = use_pio;
     bridge_deinit(&bridge); // does nothing before the first init
     int rc = bridge_init(&bridge, &cfg);
     if (rc != BRIDGE_OK) {
-        printf("init NG rc=%d\n", rc);
+        printf("init NG rc=%d%s\n", rc, tag);
         failures++;
     }
     return rc == BRIDGE_OK;
@@ -180,12 +186,12 @@ static void test_mbox_reg(void) {
         uint32_t got = mbox32(value);
         if (got != prev + 1 && errors++ == 0) {
             printf("2.mbox first_mismatch i=%d expected=%08" PRIx32
-                   " got=%08" PRIx32 "\n", i, prev + 1, got);
+                   " got=%08" PRIx32 "%s\n", i, prev + 1, got, tag);
         }
         prev = value;
     }
-    printf("2.mbox back_to_back n=%d errors=%d %s\n", n, errors,
-           ok(errors == 0));
+    printf("2.mbox back_to_back n=%d errors=%d %s%s\n", n, errors,
+           ok(errors == 0), tag);
 
     uint8_t shadow[8];
     errors = 0;
@@ -201,8 +207,8 @@ static void test_mbox_reg(void) {
             bridge_reg_read(&bridge, a, &got);
             if ((old != shadow[a] || got != value) && errors++ == 0) {
                 printf("2.reg first_mismatch i=%d addr=%u old expected=%02x "
-                       "got=%02x new expected=%02x got=%02x\n",
-                       i, a, shadow[a], old, value, got);
+                       "got=%02x new expected=%02x got=%02x%s\n",
+                       i, a, shadow[a], old, value, got, tag);
             }
             shadow[a] = value;
         }
@@ -213,8 +219,8 @@ static void test_mbox_reg(void) {
         bridge_reg_read(&bridge, a, &got);
         errors += got != shadow[a];
     }
-    printf("2.reg write_read n=%d errors=%d %s\n", n * 8, errors,
-           ok(errors == 0));
+    printf("2.reg write_read n=%d errors=%d %s%s\n", n * 8, errors,
+           ok(errors == 0), tag);
 }
 
 // -- 4, 7. stream -------------------------------------------------------
@@ -225,8 +231,8 @@ static void test_stream(const char *item, uint baud, bool use_dma) {
     if (!setup(baud, use_dma)) {
         return;
     }
-    printf("%s start requested=%u actual=%u dma=%d\n", item, baud,
-           bridge_baudrate(&bridge), use_dma);
+    printf("%s start requested=%u actual=%u dma=%d%s\n", item, baud,
+           bridge_baudrate(&bridge), use_dma, tag);
     sleep_ms(10); // let USB output drain before timing
 
     for (int i = 0; i < LEN; i++) {
@@ -275,19 +281,20 @@ static void test_stream(const char *item, uint baud, bool use_dma) {
     const char *head = ok(head_errors == 0);
     printf("%s baud=%u dma=%d frames=%d bytes=%d errors=%d %s "
            "head_errors=%d %s %.1f kB/s ovf_frames=%d udr_frames=%d "
-           "final_status=%02x\n",
+           "final_status=%02x%s\n",
            item, bridge_baudrate(&bridge), use_dma, FRAMES, FRAMES * LEN,
            errors, body, head_errors, head,
-           FRAMES * LEN * 1000.0 / (double)dt, ovf, udr, st);
+           FRAMES * LEN * 1000.0 / (double)dt, ovf, udr, st, tag);
     if (bad_frame >= 0) {
-        printf("%s first_mismatch frame=%d pos=%d expected=%02x got=%02x\n",
-               item, bad_frame, bad_pos, bad_exp, bad_got);
+        printf("%s first_mismatch frame=%d pos=%d expected=%02x got=%02x%s\n",
+               item, bad_frame, bad_pos, bad_exp, bad_got, tag);
     }
 }
 
 // -- 5, 6. latency ------------------------------------------------------
 
-static void test_latency(uint baud) {
+static void test_latency(const char *mbox_item, const char *reg_item,
+                         uint baud) {
     if (!setup(baud, true)) {
         return;
     }
@@ -301,8 +308,9 @@ static void test_latency(uint baud) {
         errors += mbox32(0x12345678) != 0x12345679u;
     }
     uint64_t dt = time_us_64() - t0;
-    printf("5.mbox_latency baud=%u n=%d avg=%.2f us errors=%d %s\n", actual,
-           LATENCY_N, (double)dt / LATENCY_N, errors, ok(errors == 0));
+    printf("%s baud=%u n=%d avg=%.2f us errors=%d %s%s\n", mbox_item,
+           actual, LATENCY_N, (double)dt / LATENCY_N, errors, ok(errors == 0),
+           tag);
 
     errors = 0;
     bridge_reg_write(&bridge, 5, 0x5a, NULL);
@@ -313,8 +321,48 @@ static void test_latency(uint baud) {
         errors += got != 0x5a;
     }
     dt = time_us_64() - t0;
-    printf("6.reg_latency baud=%u n=%d avg=%.2f us errors=%d %s\n", actual,
-           LATENCY_N, (double)dt / LATENCY_N, errors, ok(errors == 0));
+    printf("%s baud=%u n=%d avg=%.2f us errors=%d %s%s\n", reg_item, actual,
+           LATENCY_N, (double)dt / LATENCY_N, errors, ok(errors == 0), tag);
+}
+
+// -- 8-10. PIO backend --------------------------------------------------
+
+// An exact 8 MHz is above the PIO limit and must be refused.
+static void test_pio_limit(void) {
+    bridge_config_t cfg = BRIDGE_CONFIG_DEFAULT;
+    cfg.baudrate = 8000000;
+    cfg.use_pio = true;
+    bridge_deinit(&bridge);
+    int rc = bridge_init(&bridge, &cfg);
+    printf("8.pio_limit requested=8000000 rc=%d %s pio=1\n", rc,
+           ok(rc == BRIDGE_ERR_ARG));
+    bridge_deinit(&bridge); // in case it was accepted
+}
+
+static void test_pio(void) {
+    // 7812500 is what the SPI peripheral gives for "8 MHz", and the highest
+    // rate the PIO backend accepts
+    static const uint bauds[] = {4000000, 6000000, 7812500};
+
+    test_pio_limit();
+    use_pio = true;
+    tag = " pio=1";
+    if (setup(6000000, true)) {
+        test_mbox_reg();
+        for (size_t i = 0; i < count_of(bauds); i++) {
+            test_stream("8.pio_sweep", bauds[i], true);
+        }
+        test_latency("9.pio_mbox_latency", "10.pio_reg_latency", 6000000);
+        test_latency("9.pio_mbox_latency", "10.pio_reg_latency", 7812500);
+    }
+
+    // switching back to the SPI peripheral must still work
+    use_pio = false;
+    tag = " pio=0 after_pio";
+    if (setup(6000000, true)) {
+        test_mbox_reg();
+    }
+    tag = "";
 }
 
 // ------------------------------------------------------------------------
@@ -323,6 +371,8 @@ static void run_all(void) {
     static const uint bauds[] = {1000000, 2000000, 4000000, 6000000, 8000000};
 
     failures = 0;
+    use_pio = false; // items 1-7 use the SPI peripheral
+    tag = "";
     printf("\n=== bridge C hardware test ===\n");
     printf("bitstream_sha1=%s\n", BITSTREAM_SHA1);
     printf("dma_threshold=%d cs_guard_cycles=%d clk_sys=%d Hz\n",
@@ -336,10 +386,11 @@ static void run_all(void) {
         for (size_t i = 0; i < count_of(bauds); i++) {
             test_stream("4.sweep", bauds[i], true);
         }
-        test_latency(6000000);
-        test_latency(8000000);
+        test_latency("5.mbox_latency", "6.reg_latency", 6000000);
+        test_latency("5.mbox_latency", "6.reg_latency", 8000000);
         test_stream("7.dma_on", 6000000, true);
         test_stream("7.dma_off", 6000000, false);
+        test_pio();
     }
     printf("failures=%d\n", failures);
     printf("DONE\n");

@@ -19,6 +19,12 @@ static inline bool bridge_ready(const bridge_t *b) {
 // included. use_dma allows DMA for frames of BRIDGE_DMA_THRESHOLD or more.
 void bridge_frame_run(bridge_t *b, size_t n, bool use_dma);
 
+// bridge_pio.c: set up / release the state machine (use_pio), and run a
+// short transfer of n bytes from b->tx into b->rx (CS is the caller's).
+int bridge_pio_init(bridge_t *b);
+void bridge_pio_deinit(bridge_t *b);
+void bridge_pio_transfer(bridge_t *b, size_t n);
+
 // bridge.c: true once bridge_init() has succeeded.
 bool bridge_initialized(void);
 

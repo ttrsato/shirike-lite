@@ -14,8 +14,8 @@ API を Pico SDK 向けに提供し、フレーム間ギャップと呼び出し
 - プロトコルは v3 のまま変更しない。FPGA 側回路・ビットストリームは
   MicroPython 版と共通。
 - 同期 API のみ。非同期（DMA 完了コールバック）は持たない。
-- PIO は初版では使わない。SCK 上限は FPGA 側の制約であり、PIO に
-  しても線路速度は上がらない。
+- 既定は RP2040 の SPI ペリフェラル。`use_pio` で PIO バックエンドを
+  選べる（API とセマンティクスは同じ。「PIO バックエンド」節）。
 - バッファは呼び出し側が用意する。ライブラリ内では動的確保しない
   （フレーム用作業バッファは構造体に静的保持）。
 - **UART stdio の無効化が必須**。Pico SDK は既定で UART0 の
@@ -38,6 +38,9 @@ bridge/lib/c/
   src/bridge_frame.c    1 フレームの CS 操作と転送
   src/bridge_irq.c      割り込みと bridge_poll
   src/bridge_load.c     FPGA 読み込み
+  src/bridge_pio.c      PIO バックエンド
+  src/bridge_spi.pio    PIO プログラム
+  sim/                  PIO 波形のテストベンチ
   src/bridge_internal.h 内部共有定義
   CMakeLists.txt        ライブラリ定義（add_subdirectory で取り込む）
   SPEC_C.md             本書
@@ -55,7 +58,8 @@ typedef struct bridge bridge_t;
 
 typedef struct {
     spi_inst_t *spi;        // 既定 spi0
-    uint baudrate;          // 既定 4MHz、上限 8MHz、推奨 6MHz
+    uint baudrate;          // 既定 4MHz、推奨 6MHz。上限 8MHz
+                            // （use_pio では 7.8125MHz）
     uint pin_miso;          // 既定 GP0
     uint pin_cs;            // 既定 GP1
     uint pin_sck;           // 既定 GP2
@@ -64,6 +68,7 @@ typedef struct {
     uint pin_irq_fast;      // 既定 GP14 (irq_fast_n)
     bool use_dma;           // ストリーム転送に DMA を使うか（既定 true）
     uint32_t cs_hold_us;    // 各フレーム後に CS High を保つ追加時間（既定 0）
+    bool use_pio;           // PIO バックエンドを使う（既定 false）
 } bridge_config_t;
 
 #define BRIDGE_CONFIG_DEFAULT { ... }   // 上記の既定値
@@ -140,10 +145,11 @@ int を返す関数は、成功で 0（`bridge_poll` は dispatch 数）、失�
 
 | 値 | 名前 | 意味 |
 |---|---|---|
-| -1 | `BRIDGE_ERR_ARG` | 引数・設定の不正（GP12/13 の指定、8MHz 超など） |
+| -1 | `BRIDGE_ERR_ARG` | 引数・設定の不正（GP12/13 の指定、上限を超える周波数など） |
 | -2 | `BRIDGE_ERR_NO_DMA` | DMA チャネル不足 |
 | -3 | `BRIDGE_ERR_NOT_INIT` | 未初期化 |
 | -4 | `BRIDGE_ERR_BUSY` | 初期化済みのインスタンスがある |
+| -5 | `BRIDGE_ERR_NO_PIO` | PIO のステートマシンか命令領域に空きがない |
 
 ## 転送方式
 
@@ -159,6 +165,21 @@ int を返す関数は、成功で 0（`bridge_poll` は dispatch 数）、失�
   `cs_hold_us` で指定できる（実機テストは 0 で合格）。
 - DMA 転送中も同期 API としてブロックする（CPU は待つだけ）。
   将来の非同期化に備え、内部は「開始」と「完了待ち」に分けて書く。
+
+## PIO バックエンド
+
+PIO のステートマシン 1 台で SPI mode 0 を生成し、バイト間の隙間を
+なくす。CS、DMA、閾値の扱いは SPI ペリフェラル版と同じ。空いている
+ステートマシンを使い、`bridge_deinit` で解放する。
+
+- 1 ビット 4 サイクル。分周は指定周波数を超えないように切り上げる。
+- MISO は SCK の立ち上がりではなく、High の終わりで取り込む。FPGA は
+  SCK を 50MHz で同期化するため、MISO の更新が立ち下がりの 20〜60ns
+  後になる（`sim/` を参照）。
+- `baudrate` の上限は 7,812,500（`BRIDGE_PIO_MAX_BAUDRATE`）。
+  実機で 8.000MHz ちょうどはデータ誤りが出た（255byte×400 フレームで
+  133 フレーム、メールボックス 117/1000、レジスタ 46/1000）。分数分周の
+  ジッタか FPGA 側の上限かは切り分けていない。
 
 ## FPGA 読み込み
 
@@ -191,6 +212,9 @@ SPI クロックを上げる短縮は試していない。
 ## 性能（2026-12-15 実機測定）
 
 ループバック回路、255byte×400フレーム照合 errors=0。
+
+### SPI ペリフェラル（既定）
+
 実 SCK は分周のため指定値より低い（6MHz 指定→5.68MHz、
 8MHz 指定→7.81MHz）。
 
@@ -205,7 +229,19 @@ SPI クロックを上げる短縮は試していない。
 （実効約11bit時間/byte）。DMA 有効／無効で差がなく
 （528.6 vs 528.7kB/s）、CPU は律速ではないので、RP2040 の SPI
 ペリフェラル（PL022）がバイト間に入れる隙間が原因と考えられる。
-PIO で詰める余地はあるが、初版の範囲外。
+PIO バックエンドで隙間をなくすと、同じ 7.81MHz で 698.1 → 807.1kB/s に
+なる。
+
+### PIO バックエンド
+
+| 指定（実 SCK） | ストリーム | メールボックス往復 | レジスタ往復 |
+|---|---|---|---|
+| 4MHz（4.000MHz） | 449.9kB/s | - | - |
+| 6MHz（5.997MHz） | 644.5kB/s | 11.48µs | 5.54µs |
+| 7.8125MHz | 807.1kB/s | - | - |
+
+（- は記録なし。）線路上限（7.8125MHz で約 969kB/s）には届かない。
+残りの差の内訳は調べていない。
 
 前提: FPGA 側ユーザー回路がバイト間隔（8MHz で 1µs、50MHz で
 50サイクル）以内に受け取り・補充できること。ループバック回路は
@@ -245,3 +281,4 @@ UF2 は BOOTSEL で書き込む。書き込むと MicroPython は置き換わる
 - 非同期 API を入れるか。
 - DMA 閾値の既定値（32byte。比較したのは 255byte フレームでの
   DMA 有効／無効のみ）。
+- PIO の 8.000MHz で誤りが出る原因。
