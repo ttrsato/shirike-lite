@@ -25,3 +25,26 @@
     nop             side 1 [1]
     in  pins, 1     side 0
 .wrap
+
+; bridge_spi_early -- same wave shape and speed (4 cycles per bit), but MISO is
+; taken right after the MOSI change, before the rising edge:
+;
+;   out  MOSI changes, SCK low        1 cycle
+;   in   MISO is taken, SCK low       1 cycle
+;   nop  SCK high                     2 cycles
+;
+; For the SCK-synchronous FPGA front end: it changes MISO shortly after the SCK
+; rise and the bit has to be read just before the next rise. "in" reads the pin
+; through the 2-flop input synchronizer (about 16 ns old), so it sees the level
+; of about (1 cycle + 16 ns) before the rise. The last "in" of a byte comes
+; before the last rise of that byte. The default program above is kept for the
+; original FPGA.
+
+.program bridge_spi_early
+.side_set 1
+
+.wrap_target
+    out pins, 1     side 0
+    in  pins, 1     side 0
+    nop             side 1 [1]
+.wrap

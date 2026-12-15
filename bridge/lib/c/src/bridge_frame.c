@@ -2,6 +2,7 @@
 
 #include "bridge_internal.h"
 
+#include "hardware/clocks.h"
 #include "hardware/dma.h"
 #include "hardware/gpio.h"
 #include "pico/stdlib.h"
@@ -13,11 +14,21 @@ static void cs_select(const bridge_t *b) {
 
 static void cs_release(const bridge_t *b) {
     // The last byte has been received; let SCK return to idle first. With
-    // the PIO it already has (see bridge_pio.c).
+    // the PIO it already has (see bridge_pio.c), except in the early MISO
+    // layout: the last "in" comes before the last rise, SCK is idle again
+    // 3 PIO cycles (3/4 bit) later. Wait that long if the guard is shorter
+    // (low baudrates), so CS never rises before the last SCK edges.
     while (!b->cfg.use_pio && spi_is_busy(b->cfg.spi)) {
         tight_loop_contents();
     }
     busy_wait_at_least_cycles(BRIDGE_CS_GUARD_CYCLES);
+    if (b->cfg.use_pio && b->miso == BRIDGE_MISO_SAMPLE_EARLY) {
+        uint32_t need = (uint32_t)(((uint64_t)clock_get_hz(clk_sys) * 3u) /
+                                   (4u * (uint64_t)b->baudrate)) + 1u;
+        if (need > BRIDGE_CS_GUARD_CYCLES) {
+            busy_wait_at_least_cycles(need - BRIDGE_CS_GUARD_CYCLES);
+        }
+    }
     gpio_put(b->cfg.pin_cs, 1);
     busy_wait_at_least_cycles(BRIDGE_CS_GUARD_CYCLES);
     if (b->cfg.cs_hold_us != 0) {

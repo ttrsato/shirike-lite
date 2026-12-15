@@ -37,7 +37,8 @@ RP2040 と FPGA の接続は SPI 4本 + GPIO 2本だけです。
 
 ## 実測（MicroPython、割り込み使用、実機ループバック）
 
-- SCK 上限 8MHz（推奨 6MHz、ライブラリ既定 4MHz）
+- SCK 上限 8MHz（推奨 6MHz、ライブラリ既定 4MHz）。これは従来版（`SCK_SYNC=0`）の値で、
+  SCK 同期版は 25MHz（下の節）
 - 短い掃引測定: 6MHz で約249 kB/s、8MHz で約284 kB/s
 - 102kB連続転送（255バイト×400フレーム、内容チェック付き）:
   6MHz で約214〜219 kB/s、8MHz で約227〜244 kB/s、いずれも errors=0
@@ -105,12 +106,44 @@ cmake --build bridge/bridge_loopback/c/build
 測定が始まります。書き込むと MicroPython は置き換わるので、戻すには
 公式リリースの `shrike-lite-micropython.uf2` を書き戻してください。
 
+### SCK 同期版（`SCK_SYNC=1`、任意）
+
+コアの生成時パラメータ `SCK_SYNC=1` にすると、シフトレジスタを SCK の立ち上がりで
+動かします（SCK は Logic-As-Clock 経由のクロックになります）。stream / メールボックス /
+レジスタ / STATUS がすべて使え、ポートとハンドシェイクは従来版と同じです。
+違いは次のとおりです（詳細は [`lib/PROTOCOL.md`](lib/PROTOCOL.md)）。
+
+- **SCK 上限 25MHz**（PIO バックエンドで使う。31.25MHz は不可）。MISO の取り込み位置は
+  `sck_sync = true` のとき周波数で自動切り替えします（実周波数 8MHz 以下は EARLY、
+  それより上は LATE。明示指定も可）。
+- **レジスタは 3 バイトフレーム**（cmd+addr、ダミー、データ。従来版は 2 バイト）。
+  ライブラリが吸収するので API は変わりません。
+- 使うチャネルによっては CLB が増えます（全チャネル + レジスタ 32 本 × 6bit で 111/140、
+  従来版は 99/140。ループバック用トップでの比較）。
+
+実測（実機ループバック、25MHz・LATE、255バイト×400フレーム、failures=0）:
+
+| 項目 | 値 |
+|---|---|
+| ストリーム（転送のみの計時） | 2227.8 kB/s |
+| ストリーム（照合込みの計時） | 1878.8 kB/s |
+| メールボックス往復 | 5.46 µs |
+| レジスタ読み出し往復 | 3.98 µs |
+
+ループバック回路と測定プログラムは `sck_sync/integ/` にあります。
+
+```sh
+sh bridge/sck_sync/integ/build.sh all_sck 1 1 1 1 40 5 6   # FPGA（.bin）
+cmake -S bridge/sck_sync/integ/c -B bridge/sck_sync/integ/c/build -G Ninja   # UF2
+```
+
 ## 構成
 
 ```
 bridge/
   lib/
-    fpga/bridge_core.v    # ブリッジコア（Verilog）
+    fpga/bridge_core.v    # ブリッジコア（Verilog、SCK_SYNC で下の 2 つを選ぶ）
+    fpga/bridge_core_std.v / bridge_core_sck.v / spi_front_sck.v   # 従来版 / SCK 同期版
     fpga/spi_target.v     # SPI target（自作）
     fpga/sim/             # 自己チェック式テストベンチ
     rp2040/bridge.py      # RP2040 側 MicroPython ライブラリ
@@ -118,6 +151,7 @@ bridge/
     PROTOCOL.md           # プロトコル仕様
     CHANGELOG.md
   bridge_loopback/        # 実機ループバック確認用の回路とテスト
+  sck_sync/integ/         # SCK 同期版のループバック回路、テストベンチ、測定プログラム
     c/                    # C ライブラリの実機テストプログラム
   spec/SPEC.md            # 設計仕様と実測結果
   tools/

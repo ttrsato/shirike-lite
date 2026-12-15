@@ -9,7 +9,8 @@ RP2040 + Renesas ForgeFPGA SLG47910V（Shrike-lite）向けの実験・ライブ
   SPI 上にストリーム / メールボックス / レジスタの3チャネルを持ち、
   必要なチャネルだけを回路に組み込めます。FPGA core（Verilog）と
   RP2040 側 MicroPython ライブラリ、プロトコル仕様、実機テストを含みます。
-  SCK 上限 8MHz（推奨 6MHz、既定 4MHz）で実機検証済みです。
+  SCK 上限は従来版が 8MHz（推奨 6MHz、既定 4MHz）、SCK 同期版（生成時
+  パラメータ `SCK_SYNC=1`）が 25MHz で、どちらも実機検証済みです。
   詳しくは [`bridge/README.md`](bridge/README.md) を参照してください。
 - `7_seg_disp_drv/` — 7セグメントLED駆動の既存実装。
 

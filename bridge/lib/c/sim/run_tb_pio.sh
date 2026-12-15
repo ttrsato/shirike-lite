@@ -21,7 +21,9 @@ result() {
     else
         iverilog -g2012 -s tb_pio "$@" -o "$work/sim.vvp" "$dir/tb_pio.v" \
             "$bridge/bridge_loopback/ffpga/src/top.v" \
-            "$bridge/lib/fpga/bridge_core.v" "$bridge/lib/fpga/spi_target.v"
+            "$bridge/lib/fpga/bridge_core.v" "$bridge/lib/fpga/bridge_core_std.v" \
+            "$bridge/lib/fpga/bridge_core_sck.v" "$bridge/lib/fpga/spi_front_sck.v" \
+            "$bridge/lib/fpga/spi_target.v"
     fi
     vvp -n "$work/sim.vvp" | sed -n 's/^RESULT errors=//p'
 }

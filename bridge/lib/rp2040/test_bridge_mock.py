@@ -99,6 +99,44 @@ try:
 except ValueError:
     pass
 
+# reg_write / reg_read: conventional 2-byte frames (default)
+br, spi, _, _, _ = make([bytes([0x41, 0x7E]), bytes([0x41, 0x7F])])
+check(br.reg_write(5, 0x7F) == 0x7E, "reg_write old value")
+check(br.reg_read(31) == 0x7F, "reg_read value")
+check(spi.mosi_frames == [bytes([0x25, 0x7F]), bytes([0x5F, 0x00])],
+      "reg MOSI (2 bytes)")
+try:
+    br.reg_read(32)
+    check(False, "reg addr check")
+except ValueError:
+    pass
+
+# sck_sync: register frames are 3 bytes, value in byte 3
+spi = FakeSPI([bytes([0x41, 0x41, 0x7E]), bytes([0x41, 0x41, 0x7F])])
+br = Bridge(spi=spi, cs_pin=FakePin(1), irq_pin=FakePin(1),
+            irq_fast_pin=FakePin(1), sck_sync=True)
+check(br.reg_write(5, 0x7F) == 0x7E, "sck_sync reg_write old value")
+check(br.reg_read(31) == 0x7F, "sck_sync reg_read value")
+check(spi.mosi_frames == [bytes([0x25, 0x00, 0x7F]), bytes([0x5F, 0x00, 0x00])],
+      "sck_sync reg MOSI (3 bytes)")
+check(br.last_status == 0x41, "sck_sync reg status")
+# sck_sync leaves the other frames alone
+spi = FakeSPI([bytes([0x41, 0x03])])
+br = Bridge(spi=spi, cs_pin=FakePin(1), irq_pin=FakePin(1),
+            irq_fast_pin=FakePin(1), sck_sync=True)
+br.status()
+check(spi.mosi_frames == [bytes([0x00, 0x00])], "sck_sync status frame")
+
+# sck_sync baudrate limit (checked only with sck_sync)
+for baud, sync, ok in ((25_000_000, True, True), (25_000_001, True, False),
+                       (31_250_000, True, False), (31_250_000, False, True)):
+    try:
+        Bridge(baudrate=baud, spi=FakeSPI([]), cs_pin=FakePin(1),
+               irq_pin=FakePin(1), irq_fast_pin=FakePin(1), sck_sync=sync)
+        check(ok, "baudrate limit %d sync=%s" % (baud, sync))
+    except ValueError:
+        check(not ok, "baudrate limit %d sync=%s" % (baud, sync))
+
 # IRQ flag + poll dispatch (handler only sets flag and masks)
 br, spi, _, irq, irq_fast = make([])
 seen = []

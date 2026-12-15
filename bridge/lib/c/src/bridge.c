@@ -30,10 +30,15 @@ static bool pin_usable(uint pin) {
 
 static bool config_valid(const bridge_config_t *c) {
     uint max_baudrate =
-        c->use_pio ? BRIDGE_PIO_MAX_BAUDRATE : BRIDGE_MAX_BAUDRATE;
+        !c->use_pio ? BRIDGE_MAX_BAUDRATE
+        : c->sck_sync ? BRIDGE_SCK_SYNC_PIO_MAX_BAUDRATE
+                      : BRIDGE_PIO_MAX_BAUDRATE;
 
     return (c->use_pio || c->spi != NULL) &&
            c->baudrate > 0 && c->baudrate <= max_baudrate &&
+           (c->miso_sample == BRIDGE_MISO_SAMPLE_AUTO ||
+            c->miso_sample == BRIDGE_MISO_SAMPLE_LATE ||
+            c->miso_sample == BRIDGE_MISO_SAMPLE_EARLY) &&
            pin_usable(c->pin_miso) && pin_usable(c->pin_cs) &&
            pin_usable(c->pin_sck) && pin_usable(c->pin_mosi) &&
            pin_usable(c->pin_irq) && pin_usable(c->pin_irq_fast) &&
@@ -246,15 +251,20 @@ int bridge_mbox(bridge_t *b, const uint8_t in[4], uint8_t out[4]) {
     return BRIDGE_OK;
 }
 
-// -- register channel (2-byte cmd+addr / data frames) ----------------
-
+// -- register channel (cmd+addr / data frames) -----------------------
+// Conventional FPGA: 2 bytes, the value comes back in byte 2. SCK-synchronous
+// FPGA (sck_sync): 3 bytes, byte 2 is a dummy (its response is STATUS) and the
+// value comes back in byte 3 (data is sent in byte 3 as well).
 static uint8_t reg_frame(bridge_t *b, uint8_t cmd_addr, uint8_t data) {
+    size_t n = b->cfg.sck_sync ? 3 : 2;
+
     b->tx[0] = cmd_addr;
-    b->tx[1] = data;
-    bridge_frame_run(b, 2, false);
+    b->tx[1] = b->cfg.sck_sync ? 0 : data;
+    b->tx[2] = data; // used by the 3-byte frame only
+    bridge_frame_run(b, n, false);
     b->last_status = b->rx[0];
     b->last_tx_avail = 0; // not reported by register frames
-    return b->rx[1];
+    return b->rx[n - 1];
 }
 
 int bridge_reg_write(bridge_t *b, uint addr, uint8_t data, uint8_t *old_out) {
@@ -284,6 +294,10 @@ int bridge_reg_read(bridge_t *b, uint addr, uint8_t *data_out) {
 
 uint8_t bridge_last_status(const bridge_t *b) {
     return bridge_ready(b) ? b->last_status : 0;
+}
+
+bridge_miso_sample_t bridge_miso_sample(const bridge_t *b) {
+    return bridge_ready(b) ? b->miso : BRIDGE_MISO_SAMPLE_AUTO;
 }
 
 uint bridge_baudrate(const bridge_t *b) {

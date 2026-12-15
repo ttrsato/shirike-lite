@@ -1,7 +1,7 @@
 // bridge.h -- Shrike-lite bridge library for RP2040 (Pico SDK)
 // Protocol v3 (see ../../PROTOCOL.md): three channels over one SPI link --
 // stream (burst frames), mailbox (fixed 4-byte round trip) and register
-// (2-byte cmd+addr/data frames). Counterpart of ../../rp2040/bridge.py.
+// (2-byte cmd+addr/data frames, 3 bytes with sck_sync). Counterpart of ../../rp2040/bridge.py.
 //
 // All transfers block until the frame is finished. The interrupt handler
 // only sets a flag; callbacks run from bridge_poll() in the main loop, so
@@ -51,6 +51,19 @@ enum {
 // exact 8 MHz from the PIO gave data errors (cause not isolated), while
 // 7.8125 MHz was error free.
 #define BRIDGE_PIO_MAX_BAUDRATE 7812500u
+// Maximum baudrate with use_pio when the FPGA has the SCK-synchronous front
+// end (bridge_config_t.sck_sync). 25 MHz is the measured limit of that front
+// end (SCK_SYNC=1 of the FPGA core, hardware measurement of 2026-12-15, 255
+// bytes x 400 frames error free; 31.25 MHz failed in both MISO sample
+// positions). The PIO itself could go to clk_sys / 4 = 31.25 MHz at 125 MHz,
+// but that is no longer offered. The name is kept: it is "the" maximum for
+// sck_sync and renaming would break code that already uses it.
+#define BRIDGE_SCK_SYNC_PIO_MAX_BAUDRATE 25000000u
+// With sck_sync and BRIDGE_MISO_SAMPLE_AUTO, the actual SCK frequency up to
+// this value (inclusive) reads MISO EARLY, above it LATE. Measured: EARLY
+// works at 8 MHz and below, LATE at 15.625 MHz and above; the exact boundary
+// between 8 and 15.625 MHz is not measured.
+#define BRIDGE_SCK_SYNC_EARLY_MAX_BAUDRATE 8000000u
 #define BRIDGE_REG_COUNT 32
 
 // Stream frames of at least this many bytes (header included) use DMA.
@@ -65,11 +78,30 @@ enum {
 #define BRIDGE_CS_GUARD_CYCLES 32
 #endif
 
+// Where the PIO backend reads MISO (use_pio only), relative to the SCK edges.
+//   LATE  : "in" at the end of the High phase. Suits the original FPGA (50 MHz
+//           sampling, MISO changes 20-60 ns after the SCK fall) and, at
+//           15.625 MHz and above, the SCK-synchronous FPGA.
+//   EARLY : "in" right after "out", before the rise. The SCK-synchronous FPGA
+//           changes MISO shortly after the SCK rise and wants it read just
+//           before the next rise; measured to work at 8 MHz and below.
+//   AUTO  : (default) LATE, except with sck_sync and an actual SCK frequency of
+//           BRIDGE_SCK_SYNC_EARLY_MAX_BAUDRATE or less, which gives EARLY.
+// An explicit LATE / EARLY always wins over AUTO. bridge_miso_sample() gives
+// the position in use.
+typedef enum {
+    BRIDGE_MISO_SAMPLE_AUTO = 0,
+    BRIDGE_MISO_SAMPLE_LATE = 1,
+    BRIDGE_MISO_SAMPLE_EARLY = 2,
+} bridge_miso_sample_t;
+
 // -- configuration ---------------------------------------------------
 typedef struct {
     spi_inst_t *spi;     // SPI instance matching the pins below (not use_pio)
     uint baudrate;       // Hz, at most BRIDGE_MAX_BAUDRATE, with use_pio
-                         // BRIDGE_PIO_MAX_BAUDRATE (6 MHz advised)
+                         // BRIDGE_PIO_MAX_BAUDRATE (6 MHz advised), with
+                         // use_pio and sck_sync
+                         // BRIDGE_SCK_SYNC_PIO_MAX_BAUDRATE
     uint pin_miso;
     uint pin_cs;         // driven as a plain GPIO
     uint pin_sck;
@@ -80,6 +112,13 @@ typedef struct {
     uint32_t cs_hold_us; // extra time CS stays high after every frame
     bool use_pio;        // drive SPI from a PIO state machine: no gap
                          // between bytes, so streams are faster
+    // Settings for the SCK-synchronous FPGA front end (SCK_SYNC=1 of the
+    // FPGA core). The defaults are the original behaviour; set sck_sync only
+    // when the FPGA was built with SCK_SYNC=1.
+    bool sck_sync;       // raise the use_pio limit to
+                         // BRIDGE_SCK_SYNC_PIO_MAX_BAUDRATE and send register
+                         // frames as 3 bytes (the API does not change)
+    bridge_miso_sample_t miso_sample; // use_pio only, default AUTO
 } bridge_config_t;
 
 // GP12 (PWR) and GP13 (EN) belong to the FPGA loader and are rejected.
@@ -95,6 +134,8 @@ typedef struct {
     .use_dma = true,            \
     .cs_hold_us = 0,            \
     .use_pio = false,           \
+    .sck_sync = false,          \
+    .miso_sample = BRIDGE_MISO_SAMPLE_AUTO, \
 }
 
 // -- instance --------------------------------------------------------
@@ -116,6 +157,7 @@ struct bridge {
     int dma_tx;
     int dma_rx;
     uint baudrate; // actual SCK frequency in Hz
+    bridge_miso_sample_t miso; // MISO sample position in use (never AUTO)
     // where the transfer backend takes and returns bytes
     volatile void *tx_reg;
     const volatile void *rx_reg;
@@ -166,12 +208,17 @@ int bridge_status(bridge_t *b, uint8_t *status, uint8_t *tx_avail);
 int bridge_mbox(bridge_t *b, const uint8_t in[4], uint8_t out[4]);
 
 // -- register channel ------------------------------------------------
-// addr is 0-31. old_out (previous value) may be NULL.
+// addr is 0-31. old_out (previous value) may be NULL. The frame is 2 bytes,
+// or 3 bytes with sck_sync (the library takes care of it).
 int bridge_reg_write(bridge_t *b, uint addr, uint8_t data, uint8_t *old_out);
 int bridge_reg_read(bridge_t *b, uint addr, uint8_t *data_out);
 
 // STATUS byte of the most recent frame of any kind (0 before the first).
 uint8_t bridge_last_status(const bridge_t *b);
+
+// MISO sample position in use (LATE or EARLY, AUTO resolved), or AUTO before
+// initialization. Only meaningful with use_pio.
+bridge_miso_sample_t bridge_miso_sample(const bridge_t *b);
 
 // SCK frequency actually set by bridge_init() in Hz (at most the requested
 // one), or 0 before initialization.

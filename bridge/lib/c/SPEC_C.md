@@ -69,6 +69,10 @@ typedef struct {
     bool use_dma;           // ストリーム転送に DMA を使うか（既定 true）
     uint32_t cs_hold_us;    // 各フレーム後に CS High を保つ追加時間（既定 0）
     bool use_pio;           // PIO バックエンドを使う（既定 false）
+    bool sck_sync;          // SCK 同期版 FPGA 向け: use_pio の上限を 25MHz に、
+                            // REG を 3 バイトフレームに（既定 false）
+    bridge_miso_sample_t miso_sample; // use_pio の MISO 取り込み位置
+                            // （既定 BRIDGE_MISO_SAMPLE_AUTO）
 } bridge_config_t;
 
 #define BRIDGE_CONFIG_DEFAULT { ... }   // 上記の既定値
@@ -113,6 +117,8 @@ uint8_t bridge_last_status(const bridge_t *b);
 
 // bridge_init で実際に設定された SCK 周波数（Hz、指定値以下）。
 uint bridge_baudrate(const bridge_t *b);
+// 使用中の MISO 取り込み位置（AUTO を解決した LATE / EARLY）。未初期化は AUTO。
+bridge_miso_sample_t bridge_miso_sample(const bridge_t *b);
 
 // --- 割り込み ---
 typedef void (*bridge_callback_t)(bridge_t *b, void *user);
@@ -153,7 +159,7 @@ int を返す関数は、成功で 0（`bridge_poll` は dispatch 数）、失�
 
 ## 転送方式
 
-- レジスタ（2byte）・メールボックス（6byte）・STATUS（2byte）は
+- レジスタ（2byte、`sck_sync` では 3byte）・メールボックス（6byte）・STATUS（2byte）は
   `spi_write_read_blocking`。DMA のセットアップ費用の方が大きい。
 - ストリームはフレーム長で切り替える。閾値（初期値 32byte）以上は
   DMA（TX/RX 2チャネル、`dma_start_channel_mask` で同時開始、
@@ -180,6 +186,38 @@ PIO のステートマシン 1 台で SPI mode 0 を生成し、バイト間の�
   実機で 8.000MHz ちょうどはデータ誤りが出た（255byte×400 フレームで
   133 フレーム、メールボックス 117/1000、レジスタ 46/1000）。分数分周の
   ジッタか FPGA 側の上限かは切り分けていない。
+
+### SCK 同期版 FPGA 向けの設定（`sck_sync`）
+
+FPGA を `SCK_SYNC=1` で生成した場合（プロトコルは `../PROTOCOL.md` の
+「SCK 同期版」）は `sck_sync = true` にする。既定のままなら従来の動作。
+
+- **上限 25MHz**: `use_pio` の `baudrate` 上限が
+  `BRIDGE_SCK_SYNC_PIO_MAX_BAUDRATE`（25,000,000）になる。実機測定で
+  25MHz まで errors=0、31.25MHz は NG だったため。値は PIO の上限
+  （clk_sys / 4 = 31.25MHz）ではなく SCK 同期版 FPGA の実測上限で、
+  名前は既存コードを壊さないように変えていない。SPI ペリフェラルの上限
+  （8MHz）は変えない。25,000,001 以上は `BRIDGE_ERR_ARG`。
+- **REG は3バイトフレーム**: `bridge_reg_write` / `bridge_reg_read` が
+  `[CMD+ADDR][0][データ]` を送り、3バイト目の応答を値（書き込みでは旧値）
+  として返す。2バイト目の応答は STATUS。API は変わらず、従来の FPGA
+  （`sck_sync = false`）は2バイトのまま。
+- **MISO の取り込み位置**: `miso_sample` は `BRIDGE_MISO_SAMPLE_AUTO`（既定）、
+  `_LATE`（High の終わりで取り込む）、`_EARLY`（`out` の直後、立ち上がりの
+  前に取り込む。`bridge_spi_early` プログラム、波形と速度は同じ 4 サイクル/ビット）。
+  AUTO は、`sck_sync` で**実周波数** `BRIDGE_SCK_SYNC_EARLY_MAX_BAUDRATE`
+  （8,000,000）以下なら EARLY、それより上と従来の FPGA は LATE。明示指定が
+  優先。実測は 8MHz 以下で EARLY、15.625MHz 以上で LATE が通った。8〜
+  15.625MHz の間の境界は未測定（8MHz 超は LATE にしているだけ）。実際の位置は
+  `bridge_miso_sample()` で読める。
+  EARLY は最後の `in` が最後の立ち上がりより前になるので、最後のバイトの
+  受信直後は SCK がまだ動いている。CS を上げる前に、ガード時間（または PIO 3
+  サイクル分のうち長いほう）待つ。
+- **CS の幅**: SCK 同期版は CS 立ち下がり→最初の立ち上がり 100ns 以上、
+  CS High 200ns 以上が要る。既定のガード（32 サイクル、約 256ns）は前後とも
+  満たす。`BRIDGE_CS_GUARD_CYCLES` を小さくしないこと。
+- SPI ペリフェラル（`use_pio = false`）と SCK 同期版の組み合わせは、REG の
+  3バイト化と上限チェックだけ効く。取り込み位置は選べず、実機では未確認。
 
 ## FPGA 読み込み
 

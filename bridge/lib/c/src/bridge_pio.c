@@ -10,6 +10,24 @@
 #define CYCLES_PER_BIT 4u // see bridge_spi.pio
 #define FIFO_DEPTH 4u
 
+// The program for the MISO sample position in use (b->miso, never AUTO).
+static const pio_program_t *program_for(const bridge_t *b) {
+    return b->miso == BRIDGE_MISO_SAMPLE_EARLY ? &bridge_spi_early_program
+                                               : &bridge_spi_program;
+}
+
+// AUTO: EARLY only for the SCK-synchronous FPGA at 8 MHz or less (measured);
+// everything else, including the original FPGA, reads LATE. An explicit
+// setting always wins.
+static bridge_miso_sample_t resolve_miso(const bridge_config_t *c, uint actual) {
+    if (c->miso_sample != BRIDGE_MISO_SAMPLE_AUTO) {
+        return c->miso_sample;
+    }
+    return c->sck_sync && actual <= BRIDGE_SCK_SYNC_EARLY_MAX_BAUDRATE
+               ? BRIDGE_MISO_SAMPLE_EARLY
+               : BRIDGE_MISO_SAMPLE_LATE;
+}
+
 int bridge_pio_init(bridge_t *b) {
     const bridge_config_t *c = &b->cfg;
     uint32_t sys_hz = clock_get_hz(clk_sys);
@@ -21,14 +39,20 @@ int bridge_pio_init(bridge_t *b) {
         return BRIDGE_ERR_ARG;
     }
 
+    // the frequency actually produced decides AUTO
+    b->baudrate = (uint)((uint64_t)sys_hz * 256u / (CYCLES_PER_BIT * div256));
+    b->miso = resolve_miso(c, b->baudrate);
+
     uint offset;
-    if (!pio_claim_free_sm_and_add_program(&bridge_spi_program, &b->pio,
+    if (!pio_claim_free_sm_and_add_program(program_for(b), &b->pio,
                                            &b->pio_sm, &offset)) {
         return BRIDGE_ERR_NO_PIO;
     }
     b->pio_offset = offset;
 
-    pio_sm_config sm = bridge_spi_program_get_default_config(offset);
+    pio_sm_config sm = b->miso == BRIDGE_MISO_SAMPLE_EARLY
+                           ? bridge_spi_early_program_get_default_config(offset)
+                           : bridge_spi_program_get_default_config(offset);
     sm_config_set_out_pins(&sm, c->pin_mosi, 1);
     sm_config_set_in_pins(&sm, c->pin_miso);
     sm_config_set_sideset_pins(&sm, c->pin_sck);
@@ -50,7 +74,6 @@ int bridge_pio_init(bridge_t *b) {
     pio_sm_init(b->pio, b->pio_sm, offset, &sm); // also clears the FIFOs
     pio_sm_set_enabled(b->pio, b->pio_sm, true); // waits at "out" for data
 
-    b->baudrate = (uint)((uint64_t)sys_hz * 256u / (CYCLES_PER_BIT * div256));
 
     // 8-bit DMA accesses: a byte written to TXF appears in all four lanes
     // (so bits 31:24 are shifted out first), a received byte is in bits 7:0.
@@ -63,12 +86,16 @@ int bridge_pio_init(bridge_t *b) {
 
 void bridge_pio_deinit(bridge_t *b) {
     pio_sm_set_enabled(b->pio, b->pio_sm, false);
-    pio_remove_program_and_unclaim_sm(&bridge_spi_program, b->pio, b->pio_sm,
+    pio_remove_program_and_unclaim_sm(program_for(b), b->pio, b->pio_sm,
                                       b->pio_offset);
 }
 
-// Short frames: feed the FIFOs by hand. SCK is low again when the last byte
-// shows up in the RX FIFO, because the "in" that pushes it also drops SCK.
+// Short frames: feed the FIFOs by hand. With the default (late) layout SCK is
+// low again when the last byte shows up in the RX FIFO, because the "in" that
+// pushes it also drops SCK. With the early layout the last "in" comes before
+// the last rise: SCK is still going through its last High phase (2 PIO
+// cycles) when the byte shows up. bridge_frame.c waits for it (guard time,
+// or 3 PIO cycles if that is longer) before CS rises.
 void bridge_pio_transfer(bridge_t *b, size_t n) {
     size_t sent = 0;
     size_t got = 0;

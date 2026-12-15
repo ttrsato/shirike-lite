@@ -49,7 +49,8 @@ SPECS = [
 ]
 
 LIB_SRC = pathlib.Path(__file__).resolve().parent.parent / "lib" / "fpga"
-LIB_FILES = ["bridge_core.v", "spi_target.v"]
+LIB_FILES = ["bridge_core.v", "bridge_core_std.v", "bridge_core_sck.v",
+             "spi_front_sck.v", "spi_target.v"]
 
 # (record id, port-name)
 RECORDS = [

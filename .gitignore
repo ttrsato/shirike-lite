@@ -19,3 +19,10 @@ bridge/bridge_loopback/export/
 bridge/device_backup_*/
 bridge/tools/firmware/
 bridge/bridge_loopback/c/build/
+bridge/sck_sync/integ/variants/
+bridge/sck_sync/variants/
+bridge/sck_sync/baseline/
+bridge/sck_sync/c/build/
+bridge/sck_sync/integ/c/build/
+*.uf2
+*.bin

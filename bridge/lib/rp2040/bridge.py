@@ -1,8 +1,16 @@
 # bridge.py -- Shrike-lite bridge library for RP2040 MicroPython
 # Protocol v3 (see ../PROTOCOL.md): three channels over one SPI link --
 # stream (direct byte handshake, burst frames), mailbox (fixed 4-byte
-# low-latency round trip), register (2-byte cmd+addr/data frames).
-# last_tx_avail is 0/1 (TX holding occupancy), not a byte count.
+# low-latency round trip), register (2-byte cmd+addr/data frames, 3 bytes
+# with sck_sync=True). last_tx_avail is 0/1 (TX holding occupancy), not a
+# byte count.
+#
+# sck_sync=True is for an FPGA built with SCK_SYNC=1 (SCK-synchronous front
+# end): register frames are 3 bytes (the API does not change) and the SCK
+# limit is SCK_SYNC_MAX_BAUDRATE. The default (False) is the conventional
+# behaviour. machine.SPI cannot choose where MISO is sampled (the C library's
+# PIO backend can); that machine.SPI works against the SCK-synchronous FPGA
+# at all is NOT verified on hardware.
 #
 # Buffers are preallocated; the IRQ handlers only set a flag and mask
 # the interrupt. Call poll() from the main loop to dispatch callbacks.
@@ -22,6 +30,11 @@ CMD_MBOX = 0x10
 _MAX_PAYLOAD = 255
 _FRAME = _MAX_PAYLOAD + 2
 
+# Highest SCK with an SCK_SYNC=1 FPGA (measured with the C library's PIO
+# backend: 255 bytes x 400 frames error free; 31.25 MHz failed). Checked only
+# when sck_sync=True; the conventional 8 MHz limit is not enforced here.
+SCK_SYNC_MAX_BAUDRATE = 25_000_000
+
 
 def load_fpga(bin_path="FPGA_bitstream_MCU.bin"):
     """Load a bitstream (.bin) into the FPGA via the shrike helper
@@ -36,7 +49,12 @@ def load_fpga(bin_path="FPGA_bitstream_MCU.bin"):
 class Bridge:
     def __init__(self, baudrate=4_000_000, spi_id=0,
                  sck=2, mosi=3, miso=0, cs=1, irq=15, irq_fast=14,
-                 spi=None, cs_pin=None, irq_pin=None, irq_fast_pin=None):
+                 spi=None, cs_pin=None, irq_pin=None, irq_fast_pin=None,
+                 sck_sync=False):
+        if sck_sync and baudrate > SCK_SYNC_MAX_BAUDRATE:
+            raise ValueError("baudrate above %d with sck_sync"
+                             % SCK_SYNC_MAX_BAUDRATE)
+        self._sck_sync = sck_sync
         if spi is None:
             if SPI is None:
                 raise RuntimeError("machine module unavailable; "
@@ -133,19 +151,28 @@ class Bridge:
         resp = self._frame(CMD_MBOX, data4, 4)
         return bytes(resp)
 
-    # -- register channel (2-byte cmd+addr / data frames) -------------
+    # -- register channel (cmd+addr / data frames) --------------------
+    # Conventional FPGA: 2 bytes, the value comes back in byte 2.
+    # sck_sync: 3 bytes (cmd+addr, dummy whose response is STATUS, value);
+    # the data goes in byte 3 and the value comes back in byte 3.
     def _reg_frame(self, cmd_addr, data):
         tx = self._tx
         tx[0] = cmd_addr
-        tx[1] = data
+        if self._sck_sync:
+            tx[1] = 0
+            tx[2] = data
+            n = 3
+        else:
+            tx[1] = data
+            n = 2
         self._cs.value(0)
         try:
-            self._spi.write_readinto(self._txv[:2], self._rxv[:2])
+            self._spi.write_readinto(self._txv[:n], self._rxv[:n])
         finally:
             self._cs.value(1)
         self.last_status = self._rx[0]
         self.last_tx_avail = 0  # not meaningful for register frames
-        return self._rx[1]
+        return self._rx[n - 1]
 
     def reg_write(self, addr, data):
         """Write data to register addr (0-31). Returns old value."""
