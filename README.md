@@ -1,4 +1,4 @@
-# shirike-lite
+# shrike-lite
 
 RP2040 + Renesas ForgeFPGA SLG47910V（Shrike-lite）向けの実験・ライブラリ置き場です。
 公式リポジトリ: https://github.com/vicharak-in/shrike
